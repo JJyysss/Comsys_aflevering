@@ -123,6 +123,56 @@ uint16_t simulate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
     return NextPC;
 }
 
+// 
+uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
+
+    uint16_t IR = Mem[PC];
+    int d = 0xF & (IR >> 8);
+    int a = 0xF & (IR >> 4);
+    int b = 0xF & IR;
+    int c = d;
+    uint16_t NextPC = PC + 1;
+    switch (IR >> 12) {
+      case 0: Regs[d] = Regs[a] + Regs[b]; break;
+      case 1: Regs[d] = Regs[a] - Regs[b]; break;
+      case 2: Regs[d] = Regs[a] & Regs[b]; break;
+      case 3: Regs[d] = Regs[a] | Regs[b]; break;
+      case 4: Regs[d] = Regs[a] ^ Regs[b]; break;
+      case 5: Regs[d] = Regs[a] << Regs[b]; break;
+      case 6: Regs[d] = ((int16_t)Regs[a]) >>  Regs[b]; break;;
+      case 7: Regs[d] = Regs[a] >> Regs[b]; break;
+      case 8: Regs[d] = Mem[Regs[a] + Regs[b]]; break;
+      case 9: Mem[Regs[a] + Regs[b]] = Regs[d]; break;
+      case 0xA: syscall();
+      case 0xB: case 0xC: break; case 0xD: break; // nop
+      case 0xE: 
+        NextPC = PC+2;
+        if (eval_condition(c, Regs[a], Regs[b])) {
+          uint16_t IR2 = Mem[PC+1];
+          NextPC = IR2;
+        }
+        break;
+      case 0xF: {
+        uint16_t IR2 = Mem[PC+1]; NextPC = PC+2;
+        switch (b) {
+          case 0: Regs[d] = Regs[a] + IR2; break;
+          case 1: Regs[d] = Regs[a] - IR2; break;
+          case 2: Regs[d] = Regs[a] & IR2; break;
+          case 3: Regs[d] = Regs[a] | IR2; break;
+          case 4: Regs[d] = Regs[a] ^ IR2; break;
+          case 5: Regs[d] = Regs[a] << IR2; break;
+          case 6: Regs[d] = ((int16_t)Regs[a]) >> IR2; break;
+          case 7: Regs[d] = Regs[a] >> IR2; break;
+          case 8: Regs[d] = Mem[Regs[a] + IR2]; break;
+          case 9: Mem[Regs[a] + IR2] = Regs[d]; break;
+          case 0xA: if (d) Regs[d] = NextPC; NextPC = Regs[a] + IR2; break;
+        }
+      }
+    }
+    Regs[0] = 0; // r0 is always zero!
+    return NextPC;
+}
+
 // little helper function for conditional jumps
 int eval_condition(int condition, uint16_t x, uint16_t y) {
   switch(condition) {
@@ -150,7 +200,7 @@ void simulate(uint16_t* Mem, uint16_t* Regs) {
   do {
     // initialize any needed part of the 'simulators' table
     while (initialization_limit <= PC) {
-      simulators[initialization_limit++] = &simulate_insn;
+      simulators[initialization_limit++] = &translate_insn;
     }
     PC = (*simulators[PC])(PC, Mem, Regs);
   } while (PC); // jumping to 0 terminates...
