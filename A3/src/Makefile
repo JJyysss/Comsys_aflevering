@@ -7,7 +7,7 @@ CFLAGS = -Wall -Wextra -g
 
 all: interpreter
 
-interpreter: interpreter.c Makefile
+interpreter: interpreter.c tests/verification_tests.c Makefile
 	$(CC) $(CFLAGS) interpreter.c -o interpreter
 
 %.elf: %.c lib.c Makefile

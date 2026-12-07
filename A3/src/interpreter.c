@@ -1,7 +1,25 @@
 #include <stdint.h>
 
-uint16_t Mem[65536];
+#define RISCV_RUNTIME 0
+#define RUN_TESTS 0
+#define ENABLE_JIT 0
+#define CODE_BUFFER_SIZE 1024
 
+// RISC-V register identifiers
+#define RV_T0 5
+#define RV_T1 6
+#define RV_A0 10
+#define RV_A1 11
+#define RV_A2 12
+
+#if RUN_TESTS
+#include <stdio.h>
+int print_translation = 0;
+#endif
+
+uint32_t code_buffer[CODE_BUFFER_SIZE];
+int code_buffer_pos = 0;
+uint16_t Mem[65536];
 uint16_t Regs[16];
 
 void simulate(uint16_t* Mem, uint16_t* Regs);
@@ -60,11 +78,31 @@ void init_regs(uint16_t* Regs) {
   Regs[15] = 0xFFFF; // stack pointer, should point to end of memory
 }
 
+#if RUN_TESTS
+// forward declarations for verification tests
+uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs);
+uint32_t encode_add(int rd, int rs1, int rs2);
+uint32_t encode_lhu(int rd, int rs1, int imm);
+uint32_t encode_sh(int rs2, int rs1, int imm);
+uint32_t encode_addi(int rd, int rs1, int imm);
+uint32_t encode_slli(int rd, int rs1, int shamt);
+uint32_t encode_srli(int rd, int rs1, int shamt);
+uint32_t encode_ret(void);
+int emit(uint32_t insn);
+
+#include "tests/verification_tests.c"
+#endif
+
 void main() {
+  #if RUN_TESTS
+    run_verification_tests();
+  #endif
+
   init_mem(Mem);
   init_regs(Regs);
   simulate(Mem, Regs);
-  // don't come her, but if we do
+
+  // don't come here, but if we do
   PrintString("Simulation went to 0\n");
   Exit();
 }
@@ -123,7 +161,51 @@ uint16_t simulate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
     return NextPC;
 }
 
-// 
+// RISC-V encoding functions
+uint32_t encode_add(int rd, int rs1, int rs2) {
+  return (0u << 25) | (rs2 << 20) | (rs1 << 15) | (0u << 12) |
+         (rd << 7) | 0x33;
+}
+uint32_t encode_lhu(int rd, int rs1, int imm) {
+  return (((uint32_t)imm & 0xFFFu) << 20) |
+         (rs1 << 15) | (0x5u << 12) | (rd << 7) | 0x3u;
+}
+uint32_t encode_sh(int rs2, int rs1, int imm) {
+  uint32_t imm12 = (uint32_t)imm & 0xFFFu;
+  uint32_t imm_lo = imm12 & 0x1Fu;
+  uint32_t imm_up = imm12 >> 5;
+  return (imm_up << 25) | (rs2 << 20) | (rs1 << 15) | (0x1u << 12) |
+         (imm_lo << 7) | 0x23u;
+}
+uint32_t encode_addi(int rd, int rs1, int imm) {
+  return (((uint32_t)imm & 0xFFFu) << 20) |
+         (rs1 << 15) | (0x0u << 12) | (rd << 7) | 0x13u;
+}
+uint32_t encode_slli(int rd, int rs1, int shamt) {
+  return (0x00u << 25) | (((uint32_t)shamt & 0x1Fu) << 20) | (rs1 << 15) |
+         (0x1u << 12) | (rd << 7) | 0x13u;
+}
+uint32_t encode_srli(int rd, int rs1, int shamt) {
+  return (0x00u << 25) | (((uint32_t)shamt & 0x1Fu) << 20) | (rs1 << 15) |
+         (0x5u << 12) | (rd << 7) | 0x13u;
+}
+uint32_t encode_ret() {
+  return (0u << 20) | (1u << 15) | (0x0u << 12) | (0u << 7) | 0x67u;
+}
+
+// helper for emitting an instruction
+int emit(uint32_t insn) {
+  if (code_buffer_pos >= CODE_BUFFER_SIZE) {
+    #if RUN_TESTS
+    PrintString("\nInstruction rejected - no more buffer capacity\n");
+    #endif
+    return 0;
+  }
+  code_buffer[code_buffer_pos++] = insn;
+  return 1;
+}
+
+// JIT instruction translation
 uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
 
     uint16_t IR = Mem[PC];
@@ -132,8 +214,36 @@ uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
     int b = 0xF & IR;
     int c = d;
     uint16_t NextPC = PC + 1;
+    int required;
+
     switch (IR >> 12) {
-      case 0: Regs[d] = Regs[a] + Regs[b]; break;
+      case 0:
+        required = (d == 0) ? 7 : 8;
+
+        if (CODE_BUFFER_SIZE - code_buffer_pos >= required) {
+          uint32_t* start = &code_buffer[code_buffer_pos];
+          emit(encode_lhu(RV_T0, RV_A2, 2*a));
+          emit(encode_lhu(RV_T1, RV_A2, 2*b));
+          emit(encode_add(RV_T0, RV_T0, RV_T1));
+          if (d != 0) {
+            emit(encode_sh(RV_T0, RV_A2, 2*d));
+          }
+          emit(encode_addi(RV_A0, RV_A0, 1));
+          emit(encode_slli(RV_A0, RV_A0, 16));
+          emit(encode_srli(RV_A0, RV_A0, 16));
+          emit(encode_ret());
+
+          // Temporarily verify generated machine code (remove later)
+          #if RUN_TESTS
+          if (print_translation) {
+            printf("Translated ADD r%d, r%d, r%d\n", d, a, b);
+            for (int i = 0; i < required; i++) {
+                printf("0x%08X\n", start[i]);
+            }
+          }
+          #endif
+        }
+        Regs[d] = Regs[a] + Regs[b]; break;
       case 1: Regs[d] = Regs[a] - Regs[b]; break;
       case 2: Regs[d] = Regs[a] & Regs[b]; break;
       case 3: Regs[d] = Regs[a] | Regs[b]; break;
@@ -200,7 +310,11 @@ void simulate(uint16_t* Mem, uint16_t* Regs) {
   do {
     // initialize any needed part of the 'simulators' table
     while (initialization_limit <= PC) {
+      #if ENABLE_JIT
       simulators[initialization_limit++] = &translate_insn;
+      #else
+      simulators[initialization_limit++] = &simulate_insn;
+      #endif
     }
     PC = (*simulators[PC])(PC, Mem, Regs);
   } while (PC); // jumping to 0 terminates...
@@ -209,7 +323,7 @@ void simulate(uint16_t* Mem, uint16_t* Regs) {
 
 //-------- Syscalls ------------
 
-#if 0
+#if RISCV_RUNTIME
 // variant for CompSys simulator compiled with CompSys cross-compiler
 
 #include "lib.h"
