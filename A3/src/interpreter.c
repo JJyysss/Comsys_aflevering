@@ -202,6 +202,16 @@ uint32_t encode_u_type(int rd, int imm, uint32_t opcode) {
   return (((uint32_t)imm & 0xFFFFFu) << 12) | (rd << 7) | opcode;
 }
 
+uint32_t encode_sb_type (int imm, int rs2, int rs1, uint32_t func3, uint32_t opcode){
+  uint32_t im13 = (uint32_t)imm & 0x1FFFu; // three f with 12 1-bits, u which unsigned (13 1-bits)
+  uint32_t bit12 = (im13 >> 12) & 0x1u; // bit 12 start at position 12 (drop 0..11 of the right), keep only 1 bit at posititon
+  // uint32_t im10 = (uint32_t)imm & 0x2FFu; // 10 1-bits
+  uint32_t bit10_5 = (im13 >> 5) & 0x3Fu; // 6 1-bits
+  uint32_t bit11 = (im13 >> 11) & 0x1u; // 1 1-bit
+  uint32_t bit4_1 = (im13 >>1) & 0xFu;
+  return (bit12 << 31) | (bit10_5 <<25) | (rs2 << 20) | (rs1 << 15) | (func3 << 12) | (bit4_1 << 8) | (bit11 << 7) | opcode;
+} 
+
 
 // helper for emitting an instruction
 int emit(uint32_t insn) {
@@ -364,6 +374,10 @@ if (opcode_imm == 0xA && d != 0) {
   (void) start;
   return 0;
 #endif
+}
+
+sim_func translate_branch(uint16_t PC, int d, int a, int b, int opcode){
+  return 0;
 }
 
 // JIT instruction translation
