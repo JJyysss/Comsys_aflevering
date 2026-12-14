@@ -198,6 +198,11 @@ uint32_t encode_s_type(int rs2, int rs1, int imm,
          (imm_lo << 7) | opcode;
 }
 
+uint32_t encode_u_type(int rd, int imm, uint32_t opcode) {
+  return (((uint32_t)imm & 0xFFFFFu) << 12) | (rd << 7) | opcode;
+}
+
+
 // helper for emitting an instruction
 int emit(uint32_t insn) {
   if (code_buffer_pos >= CODE_BUFFER_SIZE) {
@@ -279,6 +284,88 @@ sim_func translate_register(uint16_t PC, int d, int a, int b,
 #endif
 }
 
+int emit_lui(int rd, int imm) {
+  return emit(encode_u_type(rd, imm, 0b0110111));
+}
+int emit_srli(int rd, int rs1, int imm) {
+  return emit(encode_i_type(rd, rs1, imm, 0b101, 0b0010011));
+}
+
+sim_func translate_immediate(uint16_t PC, int d, int a, int opcode_imm, uint16_t IR2) {
+  static const uint32_t funct7[8] =
+    {0x00u, 0x20u, 0x00u, 0x00u, 0x00u, 0x00u, 0x20u, 0x00u};
+  static const uint32_t funct3[8] =
+    {0x0u, 0x0u, 0x7u, 0x6u, 0x4u, 0x1u, 0x5u, 0x5u};
+  
+  if (opcode_imm < 0 || opcode_imm > 0xA) {
+    return 0;
+  }
+
+  int required;
+
+  if (opcode_imm == 8) {
+    required = (d == 0) ? 11 : 12;
+  } else if (opcode_imm == 9) {
+    required = 12;
+  } else if (opcode_imm == 0xA){
+    required = (d==0)? 7: 9;
+  } else {
+    required = (d== 0)? 8: 9;
+  }
+
+  if (CODE_BUFFER_SIZE - code_buffer_pos < required) {
+    return 0;
+  }
+  uint32_t* start = &code_buffer[code_buffer_pos];
+if (opcode_imm == 0xA && d != 0) {
+    emit(encode_i_type(RV_T0, RV_A0, 2, 0b000, 0b0010011));
+    emit(encode_s_type(RV_T0, RV_A2, 2*d, 0b001, 0b0100011));
+  }
+  emit(encode_i_type(RV_T0, RV_A2, 2*a, opcode_imm == 6 ? 0x1u : 0x5u, 0x03u));
+  emit_lui(RV_T1, IR2);
+  emit_srli(RV_T1, RV_T1, 12);
+
+  
+  if (opcode_imm <= 7) {
+    emit(encode_r_type(RV_T0, RV_T0, RV_T1,
+                       funct7[opcode_imm], funct3[opcode_imm], 0x33u));
+    if (d != 0) {
+      emit(encode_s_type(RV_T0, RV_A2, 2*d, 0x1u, 0x23u));
+    }
+  } else if (opcode_imm <= 9) {
+    emit(encode_r_type(RV_T0, RV_T0, RV_T1, 0x00u, 0x0u, 0x33u));
+    emit(encode_i_type(RV_T0, RV_T0, 1, 0x1u, 0x13u));
+    emit(encode_r_type(RV_T0, RV_A1, RV_T0, 0x00u, 0x0u, 0x33u));
+    if (opcode_imm == 8) {
+      emit(encode_i_type(RV_T1, RV_T0, 0, 0x5u, 0x03u));
+      if (d != 0) {
+        emit(encode_s_type(RV_T1, RV_A2, 2*d, 0x1u, 0x23u));
+      }
+    } else {
+      emit(encode_i_type(RV_T1, RV_A2, 2*d, 0x5u, 0x03u));
+      emit(encode_s_type(RV_T1, RV_T0, 0, 0x1u, 0x23u));
+    } 
+  } else{
+    emit(encode_r_type(RV_A0, RV_T0, RV_T1, 0x00u, 0x0u, 0x33u));
+  }
+
+  if (opcode_imm != 0xA) {
+  emit(encode_i_type(RV_A0, RV_A0, 2, 0x0u, 0x13u));
+}
+  emit(encode_i_type(RV_A0, RV_A0, 16, 0x1u, 0x13u));
+  emit(encode_i_type(RV_A0, RV_A0, 16, 0x5u, 0x13u));
+  emit(encode_i_type(0, 1, 0, 0x0u, 0x67u));
+#if RISCV_RUNTIME
+  sim_func generated = (sim_func) start;
+  simulators[PC] = generated;
+  return generated;
+#else
+  (void) PC;
+  (void) start;
+  return 0;
+#endif
+}
+
 // JIT instruction translation
 uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
 
@@ -294,6 +381,11 @@ uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
   if (opcode <= 9) {
     sim_func generated = translate_register(PC, d, a, b, opcode);
     if (generated) {
+      return generated(PC, Mem, Regs);
+    }
+  } else if (opcode == 0xF){
+   sim_func generated =  translate_immediate(PC, d, a, b, Mem[PC + 1]);
+   if (generated) {
       return generated(PC, Mem, Regs);
     }
   }
