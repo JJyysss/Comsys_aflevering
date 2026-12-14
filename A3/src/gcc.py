@@ -98,7 +98,7 @@ response = urllib.request.urlopen(req)
 # The server's response to your POST request
 
 runid = response.read().decode()
-# print(runid)
+print(runid)
 
 URLDIR = "https://topps.di.ku.dk/compsys/gcc_runs/"
 error = requests.get(url = URLDIR+runid+".error")

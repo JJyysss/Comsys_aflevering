@@ -1,8 +1,9 @@
 #include <stdint.h>
 
-#define RISCV_RUNTIME 0
+#define RISCV_RUNTIME 1
 #define RUN_TESTS 0
-#define ENABLE_JIT 0
+#define ENABLE_JIT 1
+#define RUN_JIT_TESTS 1
 #define CODE_BUFFER_SIZE 1024
 
 // RISC-V register identifiers
@@ -19,8 +20,15 @@ int print_translation = 0;
 
 uint32_t code_buffer[CODE_BUFFER_SIZE];
 int code_buffer_pos = 0;
+
 uint16_t Mem[65536];
 uint16_t Regs[16];
+
+// Type of function simulating an instruction
+typedef uint16_t (*sim_func)(uint16_t, uint16_t*, uint16_t*);
+
+// Installed simulator functions - one entry for each possible instruction start address
+sim_func simulators[65536];
 
 void simulate(uint16_t* Mem, uint16_t* Regs);
 void PrintString(const char* str);
@@ -81,21 +89,30 @@ void init_regs(uint16_t* Regs) {
 #if RUN_TESTS
 // forward declarations for verification tests
 uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs);
-uint32_t encode_add(int rd, int rs1, int rs2);
-uint32_t encode_lhu(int rd, int rs1, int imm);
-uint32_t encode_sh(int rs2, int rs1, int imm);
-uint32_t encode_addi(int rd, int rs1, int imm);
-uint32_t encode_slli(int rd, int rs1, int shamt);
-uint32_t encode_srli(int rd, int rs1, int shamt);
-uint32_t encode_ret(void);
+uint32_t encode_r_type(int rd, int rs1, int rs2,
+                       uint32_t func7, uint32_t func3, uint32_t opcode);
+uint32_t encode_i_type(int rd, int rs1, int imm,
+                       uint32_t func3, uint32_t opcode);
+uint32_t encode_s_type(int rs2, int rs1, int imm,
+                       uint32_t func3, uint32_t opcode);
 int emit(uint32_t insn);
 
 #include "tests/verification_tests.c"
 #endif
 
+#if RUN_JIT_TESTS
+uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs);
+
+#include "tests/jit_verification_tests.c"
+#endif
+
 void main() {
   #if RUN_TESTS
     run_verification_tests();
+  #endif
+
+  #if RUN_JIT_TESTS
+    run_jit_verification_tests();
   #endif
 
   init_mem(Mem);
@@ -161,36 +178,24 @@ uint16_t simulate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
     return NextPC;
 }
 
-// RISC-V encoding functions
-uint32_t encode_add(int rd, int rs1, int rs2) {
-  return (0u << 25) | (rs2 << 20) | (rs1 << 15) | (0u << 12) |
-         (rd << 7) | 0x33;
+// General type-based RISC-V encoding functions
+uint32_t encode_r_type(int rd, int rs1, int rs2,
+                       uint32_t func7, uint32_t func3, uint32_t opcode) {
+  return (func7 << 25) | (rs2 << 20) | (rs1 << 15) | (func3 << 12) |
+         (rd << 7) | opcode;
 }
-uint32_t encode_lhu(int rd, int rs1, int imm) {
+uint32_t encode_i_type(int rd, int rs1, int imm,
+                       uint32_t func3, uint32_t opcode) {
   return (((uint32_t)imm & 0xFFFu) << 20) |
-         (rs1 << 15) | (0x5u << 12) | (rd << 7) | 0x3u;
+         (rs1 << 15) | (func3 << 12) | (rd << 7) | opcode;
 }
-uint32_t encode_sh(int rs2, int rs1, int imm) {
+uint32_t encode_s_type(int rs2, int rs1, int imm,
+                       uint32_t func3, uint32_t opcode) {
   uint32_t imm12 = (uint32_t)imm & 0xFFFu;
   uint32_t imm_lo = imm12 & 0x1Fu;
-  uint32_t imm_up = imm12 >> 5;
-  return (imm_up << 25) | (rs2 << 20) | (rs1 << 15) | (0x1u << 12) |
-         (imm_lo << 7) | 0x23u;
-}
-uint32_t encode_addi(int rd, int rs1, int imm) {
-  return (((uint32_t)imm & 0xFFFu) << 20) |
-         (rs1 << 15) | (0x0u << 12) | (rd << 7) | 0x13u;
-}
-uint32_t encode_slli(int rd, int rs1, int shamt) {
-  return (0x00u << 25) | (((uint32_t)shamt & 0x1Fu) << 20) | (rs1 << 15) |
-         (0x1u << 12) | (rd << 7) | 0x13u;
-}
-uint32_t encode_srli(int rd, int rs1, int shamt) {
-  return (0x00u << 25) | (((uint32_t)shamt & 0x1Fu) << 20) | (rs1 << 15) |
-         (0x5u << 12) | (rd << 7) | 0x13u;
-}
-uint32_t encode_ret() {
-  return (0u << 20) | (1u << 15) | (0x0u << 12) | (0u << 7) | 0x67u;
+  uint32_t imm_hi = imm12 >> 5;
+  return (imm_hi << 25) | (rs2 << 20) | (rs1 << 15) | (func3 << 12) |
+         (imm_lo << 7) | opcode;
 }
 
 // helper for emitting an instruction
@@ -205,82 +210,134 @@ int emit(uint32_t insn) {
   return 1;
 }
 
+// helper function for translating instructions
+sim_func translate_register(uint16_t PC, int d, int a, int b,
+                            int opcode) {
+
+  static const uint32_t funct7[8] =
+    {0x00u, 0x20u, 0x00u, 0x00u, 0x00u, 0x00u, 0x20u, 0x00u};
+  static const uint32_t funct3[8] =
+    {0x0u, 0x0u, 0x7u, 0x6u, 0x4u, 0x1u, 0x5u, 0x5u};
+  
+  if (opcode < 0 || opcode > 9) {
+    return 0;
+  }
+
+  int required;
+
+  if (opcode == 8) {
+    required = (d == 0) ? 10 : 11;
+  } else if (opcode == 9) {
+    required = 11;
+  } else {
+    required = (d == 0) ? 7 : 8;
+  }
+
+  if (CODE_BUFFER_SIZE - code_buffer_pos < required) {
+    return 0;
+  }
+
+  uint32_t* start = &code_buffer[code_buffer_pos];
+
+  emit(encode_i_type(RV_T0, RV_A2, 2*a, opcode == 6 ? 0x1u : 0x5u, 0x03u));
+  emit(encode_i_type(RV_T1, RV_A2, 2*b, 0x5u, 0x03u));
+  
+  if (opcode <= 7) {
+    emit(encode_r_type(RV_T0, RV_T0, RV_T1,
+                       funct7[opcode], funct3[opcode], 0x33u));
+    if (d != 0) {
+      emit(encode_s_type(RV_T0, RV_A2, 2*d, 0x1u, 0x23u));
+    }
+  } else {
+    emit(encode_r_type(RV_T0, RV_T0, RV_T1, 0x00u, 0x0u, 0x33u));
+    emit(encode_i_type(RV_T0, RV_T0, 1, 0x1u, 0x13u));
+    emit(encode_r_type(RV_T0, RV_A1, RV_T0, 0x00u, 0x0u, 0x33u));
+    if (opcode == 8) {
+      emit(encode_i_type(RV_T1, RV_T0, 0, 0x5u, 0x03u));
+      if (d != 0) {
+        emit(encode_s_type(RV_T1, RV_A2, 2*d, 0x1u, 0x23u));
+      }
+    } else {
+      emit(encode_i_type(RV_T1, RV_A2, 2*d, 0x5u, 0x03u));
+      emit(encode_s_type(RV_T1, RV_T0, 0, 0x1u, 0x23u));
+    }
+  }
+
+  emit(encode_i_type(RV_A0, RV_A0, 1, 0x0u, 0x13u));
+  emit(encode_i_type(RV_A0, RV_A0, 16, 0x1u, 0x13u));
+  emit(encode_i_type(RV_A0, RV_A0, 16, 0x5u, 0x13u));
+  emit(encode_i_type(0, 1, 0, 0x0u, 0x67u));
+
+#if RISCV_RUNTIME
+  sim_func generated = (sim_func) start;
+  simulators[PC] = generated;
+  return generated;
+#else
+  (void) PC;
+  (void) start;
+  return 0;
+#endif
+}
+
 // JIT instruction translation
 uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
 
-    uint16_t IR = Mem[PC];
-    int d = 0xF & (IR >> 8);
-    int a = 0xF & (IR >> 4);
-    int b = 0xF & IR;
-    int c = d;
-    uint16_t NextPC = PC + 1;
-    int required;
+  uint16_t IR = Mem[PC];
+  int d = 0xF & (IR >> 8);
+  int a = 0xF & (IR >> 4);
+  int b = 0xF & IR;
+  int c = d;
+  int opcode = IR >> 12;
+  uint16_t NextPC = PC + 1;
 
-    switch (IR >> 12) {
-      case 0:
-        required = (d == 0) ? 7 : 8;
+  // Attempt translation of register-based instructions
+  if (opcode <= 9) {
+    sim_func generated = translate_register(PC, d, a, b, opcode);
+    if (generated) {
+      return generated(PC, Mem, Regs);
+    }
+  }
 
-        if (CODE_BUFFER_SIZE - code_buffer_pos >= required) {
-          uint32_t* start = &code_buffer[code_buffer_pos];
-          emit(encode_lhu(RV_T0, RV_A2, 2*a));
-          emit(encode_lhu(RV_T1, RV_A2, 2*b));
-          emit(encode_add(RV_T0, RV_T0, RV_T1));
-          if (d != 0) {
-            emit(encode_sh(RV_T0, RV_A2, 2*d));
-          }
-          emit(encode_addi(RV_A0, RV_A0, 1));
-          emit(encode_slli(RV_A0, RV_A0, 16));
-          emit(encode_srli(RV_A0, RV_A0, 16));
-          emit(encode_ret());
-
-          // Temporarily verify generated machine code (remove later)
-          #if RUN_TESTS
-          if (print_translation) {
-            printf("Translated ADD r%d, r%d, r%d\n", d, a, b);
-            for (int i = 0; i < required; i++) {
-                printf("0x%08X\n", start[i]);
-            }
-          }
-          #endif
-        }
-        Regs[d] = Regs[a] + Regs[b]; break;
-      case 1: Regs[d] = Regs[a] - Regs[b]; break;
-      case 2: Regs[d] = Regs[a] & Regs[b]; break;
-      case 3: Regs[d] = Regs[a] | Regs[b]; break;
-      case 4: Regs[d] = Regs[a] ^ Regs[b]; break;
-      case 5: Regs[d] = Regs[a] << Regs[b]; break;
-      case 6: Regs[d] = ((int16_t)Regs[a]) >>  Regs[b]; break;;
-      case 7: Regs[d] = Regs[a] >> Regs[b]; break;
-      case 8: Regs[d] = Mem[Regs[a] + Regs[b]]; break;
-      case 9: Mem[Regs[a] + Regs[b]] = Regs[d]; break;
-      case 0xA: syscall();
-      case 0xB: case 0xC: break; case 0xD: break; // nop
-      case 0xE: 
-        NextPC = PC+2;
-        if (eval_condition(c, Regs[a], Regs[b])) {
-          uint16_t IR2 = Mem[PC+1];
-          NextPC = IR2;
-        }
-        break;
-      case 0xF: {
-        uint16_t IR2 = Mem[PC+1]; NextPC = PC+2;
-        switch (b) {
-          case 0: Regs[d] = Regs[a] + IR2; break;
-          case 1: Regs[d] = Regs[a] - IR2; break;
-          case 2: Regs[d] = Regs[a] & IR2; break;
-          case 3: Regs[d] = Regs[a] | IR2; break;
-          case 4: Regs[d] = Regs[a] ^ IR2; break;
-          case 5: Regs[d] = Regs[a] << IR2; break;
-          case 6: Regs[d] = ((int16_t)Regs[a]) >> IR2; break;
-          case 7: Regs[d] = Regs[a] >> IR2; break;
-          case 8: Regs[d] = Mem[Regs[a] + IR2]; break;
-          case 9: Mem[Regs[a] + IR2] = Regs[d]; break;
-          case 0xA: if (d) Regs[d] = NextPC; NextPC = Regs[a] + IR2; break;
-        }
+  // Original interpreter fallback
+  switch (opcode) {
+    case 0: Regs[d] = Regs[a] + Regs[b]; break;
+    case 1: Regs[d] = Regs[a] - Regs[b]; break;
+    case 2: Regs[d] = Regs[a] & Regs[b]; break;
+    case 3: Regs[d] = Regs[a] | Regs[b]; break;
+    case 4: Regs[d] = Regs[a] ^ Regs[b]; break;
+    case 5: Regs[d] = Regs[a] << Regs[b]; break;
+    case 6: Regs[d] = ((int16_t)Regs[a]) >>  Regs[b]; break;
+    case 7: Regs[d] = Regs[a] >> Regs[b]; break;
+    case 8: Regs[d] = Mem[Regs[a] + Regs[b]]; break;
+    case 9: Mem[Regs[a] + Regs[b]] = Regs[d]; break;
+    case 0xA: syscall();
+    case 0xB: case 0xC: break; case 0xD: break; // nop
+    case 0xE: 
+      NextPC = PC+2;
+      if (eval_condition(c, Regs[a], Regs[b])) {
+        uint16_t IR2 = Mem[PC+1];
+        NextPC = IR2;
+      }
+      break;
+    case 0xF: {
+      uint16_t IR2 = Mem[PC+1]; NextPC = PC+2;
+      switch (b) {
+        case 0: Regs[d] = Regs[a] + IR2; break;
+        case 1: Regs[d] = Regs[a] - IR2; break;
+        case 2: Regs[d] = Regs[a] & IR2; break;
+        case 3: Regs[d] = Regs[a] | IR2; break;
+        case 4: Regs[d] = Regs[a] ^ IR2; break;
+        case 5: Regs[d] = Regs[a] << IR2; break;
+        case 6: Regs[d] = ((int16_t)Regs[a]) >> IR2; break;
+        case 7: Regs[d] = Regs[a] >> IR2; break;
+        case 8: Regs[d] = Mem[Regs[a] + IR2]; break;
+        case 9: Mem[Regs[a] + IR2] = Regs[d]; break;
+        case 0xA: if (d) Regs[d] = NextPC; NextPC = Regs[a] + IR2; break;
       }
     }
-    Regs[0] = 0; // r0 is always zero!
-    return NextPC;
+  }
+  Regs[0] = 0; // r0 is always zero!
+  return NextPC;
 }
 
 // little helper function for conditional jumps
@@ -295,12 +352,6 @@ int eval_condition(int condition, uint16_t x, uint16_t y) {
   }
   return 0;
 }
-
-// Type of function simulating an instruction
-typedef uint16_t (*sim_func)(uint16_t, uint16_t*, uint16_t*);
-
-// Installed simulator functions - one entry for each possible instruction start address
-sim_func simulators[65536];
 
 // Simulator main loop
 
