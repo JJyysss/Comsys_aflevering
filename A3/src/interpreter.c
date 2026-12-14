@@ -203,11 +203,10 @@ uint32_t encode_u_type(int rd, int imm, uint32_t opcode) {
 }
 
 uint32_t encode_sb_type (int imm, int rs2, int rs1, uint32_t func3, uint32_t opcode){
-  uint32_t im13 = (uint32_t)imm & 0x1FFFu; // three f with 12 1-bits, u which unsigned (13 1-bits)
-  uint32_t bit12 = (im13 >> 12) & 0x1u; // bit 12 start at position 12 (drop 0..11 of the right), keep only 1 bit at posititon
-  // uint32_t im10 = (uint32_t)imm & 0x2FFu; // 10 1-bits
-  uint32_t bit10_5 = (im13 >> 5) & 0x3Fu; // 6 1-bits
-  uint32_t bit11 = (im13 >> 11) & 0x1u; // 1 1-bit
+  uint32_t im13 = (uint32_t)imm & 0x1FFFu;
+  uint32_t bit12 = (im13 >> 12) & 0x1u; 
+  uint32_t bit10_5 = (im13 >> 5) & 0x3Fu; 
+  uint32_t bit11 = (im13 >> 11) & 0x1u;
   uint32_t bit4_1 = (im13 >>1) & 0xFu;
   return (bit12 << 31) | (bit10_5 <<25) | (rs2 << 20) | (rs1 << 15) | (func3 << 12) | (bit4_1 << 8) | (bit11 << 7) | opcode;
 } 
@@ -376,8 +375,47 @@ if (opcode_imm == 0xA && d != 0) {
 #endif
 }
 
-sim_func translate_branch(uint16_t PC, int d, int a, int b, int opcode){
+sim_func translate_branch(uint16_t PC,  int a, int b, int c, uint16_t IR2) {
+  // beq, bne, blt, bge, bltu, bgeu
+  static const uint32_t funct3[6] =
+    {0x0u, 0x1u, 0x4u, 0x5u, 0x6u, 0x7u};
+  if (c < 0 || c > 5) {
+    return 0;
+  }
+  int required = 10;
+
+  if (CODE_BUFFER_SIZE - code_buffer_pos < required) {
+    return 0;
+  }
+  uint32_t* start = &code_buffer[code_buffer_pos];
+  
+  if (c == 2 || c == 3){
+    // use lh
+    emit(encode_i_type(RV_T0, RV_A2, 2*a, 0x1u, 0x03u));
+    emit(encode_i_type(RV_T1, RV_A2, 2*b, 0x1u, 0x03u));
+  } else{
+    emit(encode_i_type(RV_T0, RV_A2, 2*a, 0x5u, 0x03u));
+    emit(encode_i_type(RV_T1, RV_A2, 2*b, 0x5u, 0x03u));
+  }
+  emit(encode_sb_type(20, RV_T1, RV_T0, funct3[c], 0x63u)); 
+  emit(encode_i_type(RV_A0, RV_A0, 2, 0x0u, 0x13u));
+  emit(encode_i_type(RV_A0, RV_A0, 16, 0x1u, 0x13u));
+  emit(encode_i_type(RV_A0, RV_A0, 16, 0x5u, 0x13u)); 
+  emit(encode_i_type(0, 1, 0, 0x0u, 0x67u)); 
+
+  emit_lui(RV_A0, IR2); 
+  emit_srli(RV_A0, RV_A0, 12); 
+  emit(encode_i_type(0, 1, 0, 0x0u, 0x67u));
+  #if RISCV_RUNTIME
+  sim_func generated = (sim_func) start;
+  simulators[PC] = generated;
+  return generated;
+  #else
+  (void) PC;
+  (void) start;
   return 0;
+  #endif
+
 }
 
 // JIT instruction translation
@@ -400,6 +438,11 @@ uint16_t translate_insn(uint16_t PC, uint16_t* Mem, uint16_t* Regs) {
   } else if (opcode == 0xF){
    sim_func generated =  translate_immediate(PC, d, a, b, Mem[PC + 1]);
    if (generated) {
+      return generated(PC, Mem, Regs);
+    }
+  } else if (opcode == 0xE){
+    sim_func generated = translate_branch(PC, a, b, c, Mem[PC + 1]);
+    if (generated) {
       return generated(PC, Mem, Regs);
     }
   }
