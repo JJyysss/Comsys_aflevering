@@ -907,6 +907,1099 @@ void test_jit_memory_capacity(void) {
     simulators[25] = 0;
 }
 
+void test_jit_immediate(void) {
+    PrintString("\nJIT immediate operations:\n");
+
+    const char* names[] = {
+        "ADD immediate", "SUB immediate",
+        "AND immediate", "OR immediate",
+        "XOR immediate", "SL immediate",
+        "ASR immediate", "LSR immediate",
+        "LD immediate", "ST immediate"
+    };
+
+    uint16_t operands[] = {
+        12, 12, 12, 12, 12,
+        0x800C, 0x800C, 0x800C, 10, 10
+    };
+
+    uint16_t immediates[] = {
+        7, 7, 10, 10, 10,
+        2, 2, 2, 5, 5
+    };
+
+    uint16_t expected[] = {
+        19, 5, 8, 14, 6,
+        0x0030, 0xE003, 0x2003, 42, 42
+    };
+
+    for (int opcode = 0; opcode <= 9; opcode++) {
+        code_buffer_pos = 0;
+
+        uint16_t PC = 100;
+
+        Mem[PC] = 0xF310 | opcode;
+        Mem[PC + 1] = immediates[opcode];
+
+        Regs[0] = 0;
+        Regs[1] = operands[opcode];
+        Regs[3] = (opcode == 9) ? 42 : 0;
+
+        Mem[15] = (opcode == 8) ? 42 : 0;
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        uint16_t result = (opcode == 9) ? Mem[15] : Regs[3];
+
+        PrintString(names[opcode]);
+
+        if (result == expected[opcode] &&
+            next_pc == PC + 2 &&
+            Regs[0] == 0 &&
+            simulators[PC] == (sim_func)&code_buffer[0] &&
+            code_buffer_pos == (opcode <= 7 ? 9 : 12)) {
+            PrintString(": PASSED\n");
+        } else {
+            PrintString(": FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_immediate_encoding(void) {
+    PrintString("\nJIT immediate encoding boundaries:\n");
+
+    uint16_t immediates[] = {
+        0x0000, 0x07FF, 0x0800,
+        0x1234, 0xABCD, 0xFFFF
+    };
+
+    const char* names[] = {
+        "Immediate 0x0000",
+        "Immediate 0x07FF",
+        "Immediate 0x0800",
+        "Immediate 0x1234",
+        "Immediate 0xABCD",
+        "Immediate 0xFFFF"
+    };
+
+    for (int i = 0; i < 6; i++) {
+        code_buffer_pos = 0;
+
+        uint16_t PC = 102;
+
+        Mem[PC] = 0xF310;
+        Mem[PC + 1] = immediates[i];
+
+        Regs[0] = 0;
+        Regs[1] = 0;
+        Regs[3] = 0;
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        PrintString(names[i]);
+
+        if (Regs[3] == immediates[i] &&
+            next_pc == PC + 2 &&
+            code_buffer_pos == 9 &&
+            simulators[PC] == (sim_func)&code_buffer[0]) {
+            PrintString(": PASSED\n");
+        } else {
+            PrintString(": FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_immediate_cache(void) {
+    PrintString("\nJIT immediate cache test:\n");
+
+    code_buffer_pos = 0;
+
+    uint16_t PC = 104;
+
+    Mem[PC] = 0xF310;
+    Mem[PC + 1] = 7;
+
+    Regs[0] = 0;
+    Regs[1] = 5;
+    Regs[3] = 0;
+
+    simulators[PC] = &translate_insn;
+
+    uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+    sim_func cached = simulators[PC];
+    int cached_pos = code_buffer_pos;
+
+    if (Regs[3] == 12 &&
+        next_pc == PC + 2 &&
+        cached == (sim_func)&code_buffer[0] &&
+        cached_pos == 9) {
+        PrintString("First execution: PASSED\n");
+    } else {
+        PrintString("First execution: FAILED\n");
+    }
+
+    Regs[1] = 20;
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[3] == 27 && next_pc == PC + 2) {
+        PrintString("Second execution: PASSED\n");
+    } else {
+        PrintString("Second execution: FAILED\n");
+    }
+
+    Regs[1] = 100;
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[3] == 107 && next_pc == PC + 2) {
+        PrintString("Third execution: PASSED\n");
+    } else {
+        PrintString("Third execution: FAILED\n");
+    }
+
+    if (simulators[PC] == cached &&
+        code_buffer_pos == cached_pos) {
+        PrintString("Cache unchanged: PASSED\n");
+    } else {
+        PrintString("Cache unchanged: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+}
+
+void test_jit_immediate_overflow(void) {
+    PrintString("\nJIT immediate arithmetic overflow:\n");
+
+    uint16_t PC = 106;
+
+    // ADD overflow
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xF310;
+    Mem[PC + 1] = 2;
+
+    Regs[0] = 0;
+    Regs[1] = 65535;
+    Regs[3] = 0;
+
+    simulators[PC] = &translate_insn;
+
+    uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[3] == 1 && next_pc == PC + 2 &&
+        simulators[PC] == (sim_func)&code_buffer[0]) {
+        PrintString("ADD overflow: PASSED\n");
+    } else {
+        PrintString("ADD overflow: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+
+    // SUB underflow
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xF311;
+    Mem[PC + 1] = 7;
+
+    Regs[1] = 5;
+    Regs[3] = 0;
+
+    simulators[PC] = &translate_insn;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[3] == 65534 && next_pc == PC + 2 &&
+        simulators[PC] == (sim_func)&code_buffer[0]) {
+        PrintString("SUB underflow: PASSED\n");
+    } else {
+        PrintString("SUB underflow: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+}
+
+void test_jit_immediate_zero_register(void) {
+    PrintString("\nJIT immediate zero register:\n");
+
+    uint16_t PC = 108;
+
+    // ADD immediate to r0
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xF010;
+    Mem[PC + 1] = 7;
+
+    Regs[0] = 0;
+    Regs[1] = 5;
+
+    simulators[PC] = &translate_insn;
+
+    uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[0] == 0 &&
+        next_pc == PC + 2 &&
+        code_buffer_pos == 8 &&
+        simulators[PC] == (sim_func)&code_buffer[0]) {
+        PrintString("ADD zero register: PASSED\n");
+    } else {
+        PrintString("ADD zero register: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+
+    // LD immediate to r0
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xF018;
+    Mem[PC + 1] = 5;
+
+    Regs[1] = 10;
+    Mem[15] = 42;
+
+    simulators[PC] = &translate_insn;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[0] == 0 &&
+        Mem[15] == 42 &&
+        next_pc == PC + 2 &&
+        code_buffer_pos == 11 &&
+        simulators[PC] == (sim_func)&code_buffer[0]) {
+        PrintString("LD zero register: PASSED\n");
+    } else {
+        PrintString("LD zero register: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+
+    // ST immediate from r0
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xF019;
+    Mem[PC + 1] = 5;
+
+    Mem[15] = 42;
+
+    simulators[PC] = &translate_insn;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[0] == 0 &&
+        Mem[15] == 0 &&
+        next_pc == PC + 2 &&
+        code_buffer_pos == 12 &&
+        simulators[PC] == (sim_func)&code_buffer[0]) {
+        PrintString("ST zero register: PASSED\n");
+    } else {
+        PrintString("ST zero register: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+}
+
+void test_jit_immediate_memory(void) {
+    PrintString("\nJIT immediate memory boundaries:\n");
+
+    uint16_t PC = 110;
+
+    uint16_t addresses[] = {0, 65535};
+
+    for (int i = 0; i < 2; i++) {
+        uint16_t address = addresses[i];
+
+        // LD immediate
+        code_buffer_pos = 0;
+
+        Mem[PC] = 0xF318;
+        Mem[PC + 1] = address;
+        Mem[address] = 42;
+
+        Regs[0] = 0;
+        Regs[1] = 0;
+        Regs[3] = 0;
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        PrintString(i == 0 ? "LD minimum address"
+                           : "LD maximum address");
+
+        if (Regs[3] == 42 &&
+            next_pc == PC + 2 &&
+            code_buffer_pos == 12 &&
+            simulators[PC] == (sim_func)&code_buffer[0]) {
+            PrintString(": PASSED\n");
+        } else {
+            PrintString(": FAILED\n");
+        }
+
+        simulators[PC] = 0;
+
+        // ST immediate
+        code_buffer_pos = 0;
+
+        Mem[PC] = 0xF319;
+        Mem[PC + 1] = address;
+        Mem[address] = 0;
+
+        Regs[3] = 0xFFFF;
+
+        simulators[PC] = &translate_insn;
+
+        next_pc = simulators[PC](PC, Mem, Regs);
+
+        PrintString(i == 0 ? "ST minimum address"
+                           : "ST maximum address");
+
+        if (Mem[address] == 0xFFFF &&
+            next_pc == PC + 2 &&
+            code_buffer_pos == 12 &&
+            simulators[PC] == (sim_func)&code_buffer[0]) {
+            PrintString(": PASSED\n");
+        } else {
+            PrintString(": FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_immediate_pc_overflow(void) {
+    PrintString("\nJIT immediate PC overflow:\n");
+
+    code_buffer_pos = 0;
+
+    uint16_t PC = 65534;
+
+    Mem[PC] = 0xF310;
+    Mem[PC + 1] = 7;
+
+    Regs[0] = 0;
+    Regs[1] = 5;
+    Regs[3] = 0;
+
+    simulators[PC] = &translate_insn;
+
+    uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (Regs[3] == 12 &&
+        next_pc == 0 &&
+        code_buffer_pos == 9 &&
+        simulators[PC] == (sim_func)&code_buffer[0]) {
+        PrintString("PC overflow: PASSED\n");
+    } else {
+        PrintString("PC overflow: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+}
+
+void test_jit_immediate_capacity(void) {
+    PrintString("\nJIT immediate buffer capacity:\n");
+
+    uint16_t PC = 112;
+
+    int opcodes[] = {0, 0, 8, 9};
+    int available[] = {9, 8, 11, 11};
+
+    const char* names[] = {
+        "ADD exact capacity",
+        "ADD insufficient capacity",
+        "LD insufficient capacity",
+        "ST insufficient capacity"
+    };
+
+    for (int i = 0; i < 4; i++) {
+        int opcode = opcodes[i];
+
+        code_buffer_pos = CODE_BUFFER_SIZE - available[i];
+        int start_pos = code_buffer_pos;
+
+        Mem[PC] = 0xF310 | opcode;
+        Mem[PC + 1] = 5;
+
+        Regs[0] = 0;
+        Regs[1] = 10;
+        Regs[3] = (opcode == 9) ? 42 : 0;
+
+        Mem[15] = (opcode == 8) ? 42 : 0;
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        uint16_t result = (opcode == 9) ? Mem[15] : Regs[3];
+        uint16_t expected = (opcode == 0) ? 15 : 42;
+
+        int correct_translation;
+
+        if (i == 0) {
+            correct_translation =
+                code_buffer_pos == CODE_BUFFER_SIZE &&
+                simulators[PC] ==
+                    (sim_func)&code_buffer[start_pos];
+        } else {
+            correct_translation =
+                code_buffer_pos == start_pos &&
+                simulators[PC] == &translate_insn;
+        }
+
+        PrintString(names[i]);
+
+        if (result == expected &&
+            next_pc == PC + 2 &&
+            correct_translation) {
+            PrintString(": PASSED\n");
+        } else {
+            PrintString(": FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_jmp(void) {
+    const char* names[] = {
+        "JMP basic",
+        "JMP without link",
+        "JMP absolute",
+        "JMP same source and destination",
+        "JMP target overflow",
+        "JMP link overflow",
+        "JMP to zero",
+        "JMP large immediate"
+    };
+
+    uint16_t pcs[] = {
+        100, 100, 100, 100, 100, 65534, 100, 100
+    };
+
+    int destinations[] = {3, 0, 3, 1, 3, 3, 0, 3};
+    int sources[] =      {1, 1, 0, 1, 1, 1, 0, 1};
+
+    uint16_t operands[] = {
+        20, 20, 0, 20, 65535, 20, 0, 2
+    };
+
+    uint16_t immediates[] = {
+        5, 5, 50, 5, 2, 5, 0, 65535
+    };
+
+    uint16_t expected_pc[] = {
+        25, 25, 50, 107, 1, 25, 0, 1
+    };
+
+    uint16_t expected_link[] = {
+        102, 0, 102, 102, 102, 0, 0, 102
+    };
+
+    for (int i = 0; i < 8; i++) {
+        uint16_t PC = pcs[i];
+        int d = destinations[i];
+        int a = sources[i];
+
+        code_buffer_pos = 0;
+
+        Mem[PC] = 0xF00A | (d << 8) | (a << 4);
+        Mem[PC + 1] = immediates[i];
+
+        Regs[0] = 0;
+        Regs[d] = 0;
+        Regs[a] = operands[i];
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        PrintString(names[i]);
+
+        if (next_pc == expected_pc[i] &&
+            Regs[d] == expected_link[i] &&
+            Regs[0] == 0 &&
+            (d == a || Regs[a] == operands[i]) &&
+            code_buffer_pos == (d == 0 ? 7 : 9) &&
+            simulators[PC] == (sim_func)&code_buffer[0]) {
+
+            PrintString(": PASSED\n");
+        } else {
+            PrintString(": FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_jmp_cache(void) {
+    uint16_t PC = 100;
+
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xF31A;
+    Mem[PC + 1] = 5;
+
+    Regs[0] = 0;
+    Regs[1] = 20;
+    Regs[3] = 0;
+
+    simulators[PC] = &translate_insn;
+
+    // Initial translation
+    uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+    sim_func cached = simulators[PC];
+    int cached_pos = code_buffer_pos;
+
+    if (next_pc == 25 &&
+        Regs[3] == 102 &&
+        cached == (sim_func)&code_buffer[0] &&
+        cached_pos == 9) {
+
+        PrintString("JMP initial translation: PASSED\n");
+    } else {
+        PrintString("JMP initial translation: FAILED\n");
+    }
+
+    // First cached execution
+    Regs[1] = 100;
+    Regs[3] = 0;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (next_pc == 105 && Regs[3] == 102) {
+        PrintString("JMP cached execution: PASSED\n");
+    } else {
+        PrintString("JMP cached execution: FAILED\n");
+    }
+
+    // Second cached execution
+    Regs[1] = 65535;
+    Regs[3] = 0;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (next_pc == 4 && Regs[3] == 102) {
+        PrintString("JMP cached overflow: PASSED\n");
+    } else {
+        PrintString("JMP cached overflow: FAILED\n");
+    }
+
+    // Verify that no retranslation occurred
+    if (simulators[PC] == cached &&
+        code_buffer_pos == cached_pos) {
+
+        PrintString("JMP cache reuse: PASSED\n");
+    } else {
+        PrintString("JMP cache reuse: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+}
+
+void test_jit_jmp_capacity(void) {
+    uint16_t PC = 100;
+
+    const char* names[] = {
+        "JMP exact capacity with link",
+        "JMP insufficient capacity with link",
+        "JMP exact capacity without link",
+        "JMP insufficient capacity without link"
+    };
+
+    int destinations[] = {3, 3, 0, 0};
+    int available[] = {9, 8, 7, 6};
+
+    for (int i = 0; i < 4; i++) {
+        int d = destinations[i];
+        int required = (d == 0) ? 7 : 9;
+
+        code_buffer_pos = CODE_BUFFER_SIZE - available[i];
+        int start_pos = code_buffer_pos;
+
+        Mem[PC] = 0xF01A | (d << 8);
+        Mem[PC + 1] = 5;
+
+        Regs[0] = 0;
+        Regs[1] = 20;
+        Regs[3] = 0;
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        int correct_result =
+            next_pc == 25 &&
+            Regs[d] == (d == 0 ? 0 : 102) &&
+            Regs[0] == 0 &&
+            Regs[1] == 20;
+
+        int correct_buffer;
+
+        if (available[i] >= required) {
+            correct_buffer =
+                code_buffer_pos == start_pos + required &&
+                simulators[PC] ==
+                    (sim_func)&code_buffer[start_pos];
+        } else {
+            correct_buffer =
+                code_buffer_pos == start_pos &&
+                simulators[PC] == &translate_insn;
+        }
+
+        PrintString(names[i]);
+
+        if (correct_result && correct_buffer) {
+            PrintString(": PASSED\n");
+        } else {
+            PrintString(": FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_jmp_call_return(void) {
+    code_buffer_pos = 0;
+
+    // Function call
+    Mem[100] = 0xF30A;
+    Mem[101] = 200;
+
+    // Function return
+    Mem[200] = 0xF03A;
+    Mem[201] = 0;
+
+    Regs[0] = 0;
+    Regs[3] = 0;
+
+    simulators[100] = &translate_insn;
+    simulators[200] = &translate_insn;
+
+    uint16_t PC = 100;
+
+    // Execute function call
+    PC = simulators[PC](PC, Mem, Regs);
+
+    if (PC == 200 &&
+        Regs[3] == 102 &&
+        code_buffer_pos == 9 &&
+        simulators[100] == (sim_func)&code_buffer[0]) {
+
+        PrintString("JMP function call: PASSED\n");
+    } else {
+        PrintString("JMP function call: FAILED\n");
+    }
+
+    // Execute function return
+    if (PC == 200) {
+        PC = simulators[PC](PC, Mem, Regs);
+
+        if (PC == 102 &&
+            Regs[3] == 102 &&
+            Regs[0] == 0 &&
+            code_buffer_pos == 16 &&
+            simulators[200] == (sim_func)&code_buffer[9]) {
+
+            PrintString("JMP function return: PASSED\n");
+        } else {
+            PrintString("JMP function return: FAILED\n");
+        }
+    } else {
+        PrintString("JMP function return: FAILED\n");
+    }
+
+    simulators[100] = 0;
+    simulators[200] = 0;
+}
+
+void test_jit_conditional(void) {
+    uint16_t PC = 100;
+
+    uint16_t operands[] = {
+        5, 7, 7, 5, 7, 5,
+        5, 7, 7, 5, 5, 7
+    };
+
+    for (int i = 0; i < 12; i++) {
+        int c = i / 2;
+
+        code_buffer_pos = 0;
+
+        Mem[PC] = 0xE012 | (c << 8);
+        Mem[PC + 1] = 200;
+
+        Regs[0] = 0;
+        Regs[1] = 5;
+        Regs[2] = operands[i];
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+        uint16_t expected_pc = (i % 2 == 0) ? 200 : 102;
+
+        if (next_pc == expected_pc &&
+            Regs[0] == 0 &&
+            Regs[1] == 5 &&
+            Regs[2] == operands[i] &&
+            code_buffer_pos == 9 &&
+            simulators[PC] == (sim_func)&code_buffer[0]) {
+
+            PrintString("Conditional execution: PASSED\n");
+        } else {
+            PrintString("Conditional execution: FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_conditional_signedness(void) {
+    uint16_t PC = 100;
+
+    int conditions[] = {2, 3, 4, 5, 2, 3, 4, 5};
+
+    uint16_t first[] = {
+        0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+        0x8000, 0x8000, 0x8000, 0x8000
+    };
+
+    uint16_t second[] = {
+        1, 1, 1, 1,
+        0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF
+    };
+
+    uint16_t expected[] = {
+        200, 102, 102, 200,
+        200, 102, 102, 200
+    };
+
+    for (int i = 0; i < 8; i++) {
+        code_buffer_pos = 0;
+
+        Mem[PC] = 0xE012 | (conditions[i] << 8);
+        Mem[PC + 1] = 200;
+
+        Regs[0] = 0;
+        Regs[1] = first[i];
+        Regs[2] = second[i];
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        if (next_pc == expected[i] &&
+            Regs[1] == first[i] &&
+            Regs[2] == second[i] &&
+            code_buffer_pos == 9 &&
+            simulators[PC] == (sim_func)&code_buffer[0]) {
+
+            PrintString("Conditional signedness: PASSED\n");
+        } else {
+            PrintString("Conditional signedness: FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_conditional_cache(void) {
+    uint16_t PC = 100;
+
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xE012;
+    Mem[PC + 1] = 200;
+
+    Regs[0] = 0;
+    Regs[1] = 5;
+    Regs[2] = 5;
+
+    simulators[PC] = &translate_insn;
+
+    uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+    sim_func cached = simulators[PC];
+    int cached_pos = code_buffer_pos;
+
+    if (next_pc == 200 &&
+        cached == (sim_func)&code_buffer[0] &&
+        cached_pos == 9) {
+
+        PrintString("Conditional initial translation: PASSED\n");
+    } else {
+        PrintString("Conditional initial translation: FAILED\n");
+    }
+
+    // Change condition from true to false
+    Regs[2] = 7;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (next_pc == 102) {
+        PrintString("Conditional cached not taken: PASSED\n");
+    } else {
+        PrintString("Conditional cached not taken: FAILED\n");
+    }
+
+    // Change condition back to true
+    Regs[2] = 5;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (next_pc == 200) {
+        PrintString("Conditional cached taken: PASSED\n");
+    } else {
+        PrintString("Conditional cached taken: FAILED\n");
+    }
+
+    if (simulators[PC] == cached &&
+        code_buffer_pos == cached_pos) {
+
+        PrintString("Conditional cache reuse: PASSED\n");
+    } else {
+        PrintString("Conditional cache reuse: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+}
+
+void test_jit_conditional_pc(void) {
+    uint16_t pcs[] = {
+        100, 100, 65534, 65534, 65535
+    };
+
+    uint16_t targets[] = {
+        0, 65535, 200, 200, 0
+    };
+
+    uint16_t operands[] = {5, 5, 7, 5, 7};
+
+    uint16_t expected[] = {0, 65535, 0, 200, 1};
+
+    for (int i = 0; i < 5; i++) {
+        uint16_t PC = pcs[i];
+
+        code_buffer_pos = 0;
+
+        Mem[PC] = 0xE012;
+
+        if (PC != 65535) {
+            Mem[PC + 1] = targets[i];
+        }
+
+        Regs[0] = 0;
+        Regs[1] = 5;
+        Regs[2] = operands[i];
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        int correct_translation;
+
+        if (PC == 65535) {
+            correct_translation =
+                code_buffer_pos == 0 &&
+                simulators[PC] == &translate_insn;
+        } else {
+            correct_translation =
+                code_buffer_pos == 9 &&
+                simulators[PC] == (sim_func)&code_buffer[0];
+        }
+
+        if (next_pc == expected[i] && correct_translation) {
+            PrintString("Conditional PC boundary: PASSED\n");
+        } else {
+            PrintString("Conditional PC boundary: FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_conditional_capacity(void) {
+    uint16_t PC = 100;
+
+    int available[] = {9, 8, 9};
+    int conditions[] = {0, 0, 6};
+
+    uint16_t expected[] = {200, 200, 102};
+
+    for (int i = 0; i < 3; i++) {
+        code_buffer_pos = CODE_BUFFER_SIZE - available[i];
+        int start_pos = code_buffer_pos;
+
+        Mem[PC] = 0xE012 | (conditions[i] << 8);
+        Mem[PC + 1] = 200;
+
+        Regs[0] = 0;
+        Regs[1] = 5;
+        Regs[2] = 5;
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        int correct_buffer;
+
+        if (i == 0) {
+            correct_buffer =
+                code_buffer_pos == CODE_BUFFER_SIZE &&
+                simulators[PC] ==
+                    (sim_func)&code_buffer[start_pos];
+        } else {
+            correct_buffer =
+                code_buffer_pos == start_pos &&
+                simulators[PC] == &translate_insn;
+        }
+
+        if (next_pc == expected[i] && correct_buffer) {
+            PrintString("Conditional capacity/fallback: PASSED\n");
+        } else {
+            PrintString("Conditional capacity/fallback: FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_nop(void) {
+    uint16_t pcs[] = {100, 65535, 100};
+    uint16_t instructions[] = {0xD000, 0xD000, 0xDFFF};
+    uint16_t expected[] = {101, 0, 101};
+
+    for (int i = 0; i < 3; i++) {
+        uint16_t PC = pcs[i];
+
+        code_buffer_pos = 0;
+
+        Mem[PC] = instructions[i];
+
+        for (int r = 0; r < 16; r++) {
+            Regs[r] = r * 10;
+        }
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        int registers_unchanged = 1;
+
+        for (int r = 0; r < 16; r++) {
+            if (Regs[r] != r * 10) {
+                registers_unchanged = 0;
+            }
+        }
+
+        if (next_pc == expected[i] &&
+            registers_unchanged &&
+            Mem[PC] == instructions[i] &&
+            code_buffer_pos == 4 &&
+            simulators[PC] == (sim_func)&code_buffer[0]) {
+
+            PrintString("NOP execution: PASSED\n");
+        } else {
+            PrintString("NOP execution: FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+void test_jit_nop_cache(void) {
+    uint16_t PC = 100;
+
+    code_buffer_pos = 0;
+
+    Mem[PC] = 0xD000;
+    Regs[0] = 0;
+
+    simulators[PC] = &translate_insn;
+
+    uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+    sim_func cached = simulators[PC];
+
+    if (next_pc == 101 &&
+        code_buffer_pos == 4 &&
+        cached == (sim_func)&code_buffer[0]) {
+
+        PrintString("NOP initial translation: PASSED\n");
+    } else {
+        PrintString("NOP initial translation: FAILED\n");
+    }
+
+    Regs[1] = 123;
+
+    next_pc = simulators[PC](PC, Mem, Regs);
+
+    if (next_pc == 101 &&
+        Regs[1] == 123 &&
+        code_buffer_pos == 4 &&
+        simulators[PC] == cached) {
+
+        PrintString("NOP cache reuse: PASSED\n");
+    } else {
+        PrintString("NOP cache reuse: FAILED\n");
+    }
+
+    simulators[PC] = 0;
+}
+
+void test_jit_nop_capacity(void) {
+    uint16_t PC = 100;
+
+    int available[] = {4, 3};
+
+    for (int i = 0; i < 2; i++) {
+        code_buffer_pos = CODE_BUFFER_SIZE - available[i];
+        int start_pos = code_buffer_pos;
+
+        Mem[PC] = 0xD000;
+
+        Regs[0] = 0;
+        Regs[1] = 123;
+
+        simulators[PC] = &translate_insn;
+
+        uint16_t next_pc = simulators[PC](PC, Mem, Regs);
+
+        int correct_buffer;
+
+        if (available[i] == 4) {
+            correct_buffer =
+                code_buffer_pos == CODE_BUFFER_SIZE &&
+                simulators[PC] ==
+                    (sim_func)&code_buffer[start_pos];
+        } else {
+            correct_buffer =
+                code_buffer_pos == start_pos &&
+                simulators[PC] == &translate_insn;
+        }
+
+        if (next_pc == 101 &&
+            Regs[1] == 123 &&
+            correct_buffer) {
+
+            PrintString("NOP capacity: PASSED\n");
+        } else {
+            PrintString("NOP capacity: FAILED\n");
+        }
+
+        simulators[PC] = 0;
+    }
+}
+
+
+
 void run_jit_verification_tests(void) {
     test_jit_add();
     test_jit_sub();
@@ -915,6 +2008,7 @@ void run_jit_verification_tests(void) {
     test_jit_xor();
     test_jit_ld();
     test_jit_st();
+
     test_jit_cache();
     test_jit_register_offsets();
     test_jit_zero_register();
@@ -923,6 +2017,30 @@ void run_jit_verification_tests(void) {
     test_jit_pc_overflow();
     test_jit_buffer_capacity();
     test_jit_memory_capacity();
+
+    test_jit_immediate();
+    test_jit_immediate_encoding();
+    test_jit_immediate_cache();
+    test_jit_immediate_overflow();
+    test_jit_immediate_zero_register();
+    test_jit_immediate_memory();
+    test_jit_immediate_pc_overflow();
+    test_jit_immediate_capacity();
+
+    test_jit_jmp();
+    test_jit_jmp_cache();
+    test_jit_jmp_capacity();
+    test_jit_jmp_call_return();
+    
+    test_jit_conditional();
+    test_jit_conditional_signedness();
+    test_jit_conditional_cache();
+    test_jit_conditional_pc();
+    test_jit_conditional_capacity();
+
+    test_jit_nop();
+    test_jit_nop_cache();
+    test_jit_nop_capacity();
 
     // Reset the simulation state
     code_buffer_pos = 0;

@@ -110,6 +110,89 @@ void test_encoders(void) {
 
     // small RET encoding test - no inputs, hence one test
     check_result("RET test 1", encode_i_type(0, 1, 0, 0u, 0x67u), 0x00008067u);
+
+    // U-type encoding (LUI)
+    check_result("LUI basic", encode_u_type(6, 0x1u, 0x37u), 0x00001337u);
+    check_result("LUI zero immediate", encode_u_type(6, 0x0u, 0x37u), 0x00000337u);
+    check_result("LUI adjusted upper immediate", encode_u_type(6, 0xBu, 0x37u), 0x0000B337u);
+    check_result("LUI maximum MiniRISC upper immediate", encode_u_type(6, 0x10u, 0x37u), 0x00010337u);
+    check_result("LUI maximum U-type immediate", encode_u_type(6, 0xFFFFFu, 0x37u), 0xFFFFF337u);
+    check_result("LUI zero register", encode_u_type(0, 0x0u, 0x37u), 0x00000037u);
+    check_result("LUI maximum register index", encode_u_type(31, 0x1u, 0x37u), 0x00001FB7u);
+
+    check_result("BEQ encoding", encode_b_type(5, 6, 8, 0x0u, 0x63u), 0x00628463);
+    check_result("BNE encoding", encode_b_type(5, 6, 8, 0x1u, 0x63u), 0x00629463);
+    check_result("BLT encoding", encode_b_type(5, 6, 8, 0x4u, 0x63u), 0x0062C463);
+    check_result("BGE encoding", encode_b_type(5, 6, 8, 0x5u, 0x63u), 0x0062D463);
+    check_result("BLTU encoding", encode_b_type(5, 6, 8, 0x6u, 0x63u), 0x0062E463);
+    check_result("BGEU encoding", encode_b_type(5, 6, 8, 0x7u, 0x63u), 0x0062F463);
+
+    // Immediate boundary cases
+    check_result("B-type zero offset", encode_b_type(5, 6, 0, 0x0u, 0x63u), 0x00628063);
+    check_result("B-type negative offset", encode_b_type(5, 6, -8, 0x0u, 0x63u), 0xFE628CE3);
+    check_result("B-type maximum offset", encode_b_type(5, 6, 4094, 0x0u, 0x63u), 0x7E628FE3);
+    check_result("B-type minimum offset", encode_b_type(5, 6, -4096, 0x0u, 0x63u), 0x80628063);
+
+    // Verify individual immediate fields
+    check_result("B-type immediate bit 1", encode_b_type(5, 6, 2, 0x0u, 0x63u), 0x00628163);
+    check_result("B-type immediate bit 5", encode_b_type(5, 6, 32, 0x0u, 0x63u), 0x02628063);
+    check_result("B-type immediate bit 11", encode_b_type(5, 6, 2048, 0x0u, 0x63u), 0x006280E3);
+}
+
+void test_immediate_encoding(void) {
+    printf("\nImmediate encoding tests:\n");
+
+    uint16_t immediates[] = {
+        0x0000, 0x07FF, 0x0800,
+        0x1234, 0xABCD, 0xFFFF
+    };
+
+    uint32_t expected_lui[] = {
+        0x00000337u,
+        0x00000337u,
+        0x00001337u,
+        0x00001337u,
+        0x0000B337u,
+        0x00010337u
+    };
+
+    uint32_t expected_addi[] = {
+        0x00030313u,
+        0x7FF30313u,
+        0x80030313u,
+        0x23430313u,
+        0xBCD30313u,
+        0xFFF30313u
+    };
+
+    for (int i = 0; i < 6; i++) {
+        code_buffer_pos = 0;
+
+        Mem[0] = 0xF310;
+        Mem[1] = immediates[i];
+
+        Regs[0] = 0;
+        Regs[1] = 0;
+        Regs[3] = 0;
+
+        uint16_t next_pc = translate_insn(0, Mem, Regs);
+
+        printf("Immediate 0x%04X:\n", immediates[i]);
+
+        check_result("LUI encoding",
+                     code_buffer[1], expected_lui[i]);
+
+        check_result("ADDI encoding",
+                     code_buffer[2], expected_addi[i]);
+
+        check_result("Register result",
+                     Regs[3], immediates[i]);
+
+        check_result("Next PC", next_pc, 2);
+
+        check_result("Buffer position",
+                     code_buffer_pos, 9);
+    }
 }
 
 void test_code_buffer(void) {
@@ -411,10 +494,215 @@ void test_dynamic_st(void) {
     check_result("Memory store encoding", code_buffer[6], 0x00629023u);
 }
 
+void test_dynamic_immediate(void) {
+    printf("\nDynamic immediate tests:\n");
+
+    const char* names[] = {
+        "ADD", "SUB", "AND", "OR", "XOR",
+        "SL", "ASR", "LSR", "LD", "ST"
+    };
+
+    uint16_t operands[] = {
+        12, 12, 12, 12, 12,
+        0x800C, 0x800C, 0x800C, 10, 10
+    };
+
+    uint16_t immediates[] = {
+        7, 7, 10, 10, 10,
+        2, 2, 2, 5, 5
+    };
+
+    uint16_t expected[] = {
+        19, 5, 8, 14, 6,
+        0x0030, 0xE003, 0x2003, 42, 42
+    };
+
+    for (int opcode = 0; opcode <= 9; opcode++) {
+        code_buffer_pos = 0;
+
+        Mem[0] = 0xF310 | opcode;
+        Mem[1] = immediates[opcode];
+
+        Regs[0] = 0;
+        Regs[1] = operands[opcode];
+        Regs[3] = (opcode == 9) ? 42 : 0;
+
+        Mem[15] = (opcode == 8) ? 42 : 0;
+
+        uint16_t next_pc = translate_insn(0, Mem, Regs);
+
+        printf("%s immediate:\n", names[opcode]);
+
+        if (opcode == 9) {
+            check_result("Memory result",
+                         Mem[15], expected[opcode]);
+        } else {
+            check_result("Register result",
+                         Regs[3], expected[opcode]);
+        }
+
+        check_result("Next PC", next_pc, 2);
+
+        check_result("Buffer position",
+                     code_buffer_pos,
+                     opcode <= 7 ? 9 : 12);
+
+        check_result("Zero register", Regs[0], 0);
+    }
+}
+
+void test_dynamic_jmp(void) {
+    code_buffer_pos = 0;
+
+    Mem[100] = 0xF31A;
+    Mem[101] = 0x1234;
+
+    Regs[0] = 0;
+    Regs[1] = 20;
+    Regs[3] = 0;
+
+    uint16_t next_pc = translate_insn(100, Mem, Regs);
+
+    check_result("JMP return address", Regs[3], 102);
+    check_result("JMP target", next_pc, 0x1248);
+    check_result("JMP source register", Regs[1], 20);
+    check_result("JMP buffer position", code_buffer_pos, 9);
+
+    uint32_t expected[] = {
+        0x00250293,
+        0x00561323,
+        0x00265283,
+        0x00001337,
+        0x23430313,
+        0x00628533,
+        0x01051513,
+        0x01055513,
+        0x00008067
+    };
+
+    for (int i = 0; i < 9; i++) {
+        check_result("JMP generated instruction",
+                     code_buffer[i], expected[i]);
+    }
+}
+
+void test_dynamic_conditional(void) {
+    code_buffer_pos = 0;
+
+    Mem[100] = 0xE012;
+    Mem[101] = 0x1234;
+
+    Regs[0] = 0;
+    Regs[1] = 5;
+    Regs[2] = 5;
+
+    uint16_t next_pc = translate_insn(100, Mem, Regs);
+
+    check_result("Conditional next PC", next_pc, 0x1234);
+    check_result("Conditional buffer position", code_buffer_pos, 9);
+    check_result("Conditional source register 1", Regs[1], 5);
+    check_result("Conditional source register 2", Regs[2], 5);
+
+    uint32_t expected[] = {
+        0x00265283u,
+        0x00465303u,
+        0x00250513u,
+        0x00629663u,
+        0x00001537u,
+        0x23450513u,
+        0x01051513u,
+        0x01055513u,
+        0x00008067u
+    };
+
+    for (int i = 0; i < 9; i++) {
+        check_result("Conditional generated instruction",
+                     code_buffer[i], expected[i]);
+    }
+}
+
+void test_conditional_conditions(void) {
+    uint32_t expected_branch[] = {
+        0x00629663u, // BNE
+        0x00628663u, // BEQ
+        0x0062D663u, // BGE
+        0x0062C663u, // BLT
+        0x0062F663u, // BGEU
+        0x0062E663u  // BLTU
+    };
+
+    for (int c = 0; c < 6; c++) {
+        code_buffer_pos = 0;
+
+        Mem[100] = 0xE012 | (c << 8);
+        Mem[101] = 200;
+
+        Regs[0] = 0;
+        Regs[1] = 5;
+        Regs[2] = 7;
+
+        translate_insn(100, Mem, Regs);
+
+        uint32_t expected_load1 =
+            (c == 2 || c == 3)
+                ? 0x00261283u
+                : 0x00265283u;
+
+        uint32_t expected_load2 =
+            (c == 2 || c == 3)
+                ? 0x00461303u
+                : 0x00465303u;
+
+        check_result("Conditional first load",
+                     code_buffer[0], expected_load1);
+
+        check_result("Conditional second load",
+                     code_buffer[1], expected_load2);
+
+        check_result("Conditional inverse branch",
+                     code_buffer[3], expected_branch[c]);
+
+        check_result("Conditional buffer position",
+                     code_buffer_pos, 9);
+    }
+}
+
+void test_dynamic_nop(void) {
+    code_buffer_pos = 0;
+
+    Mem[100] = 0xD000;
+
+    Regs[0] = 0;
+    Regs[1] = 5;
+    Regs[2] = 7;
+
+    uint16_t next_pc = translate_insn(100, Mem, Regs);
+
+    check_result("NOP next PC", next_pc, 101);
+    check_result("NOP buffer position", code_buffer_pos, 4);
+    check_result("NOP register 0", Regs[0], 0);
+    check_result("NOP register 1", Regs[1], 5);
+    check_result("NOP register 2", Regs[2], 7);
+    check_result("NOP memory preservation", Mem[100], 0xD000);
+
+    uint32_t expected[] = {
+        0x00150513u,
+        0x01051513u,
+        0x01055513u,
+        0x00008067u
+    };
+
+    for (int i = 0; i < 4; i++) {
+        check_result("NOP generated instruction",
+                     code_buffer[i], expected[i]);
+    }
+}
+
 void run_verification_tests(void) {
     tests_passed = 0;
     tests_total = 0;
     test_encoders();
+    test_immediate_encoding();
     test_code_buffer();
     test_buffer_capacity();
     test_dynamic_add();
@@ -427,6 +715,11 @@ void run_verification_tests(void) {
     test_dynamic_lsr();
     test_dynamic_ld();
     test_dynamic_st();
+    test_dynamic_immediate();
+    test_dynamic_jmp();
+    test_dynamic_conditional();
+    test_conditional_conditions();
+    test_dynamic_nop();
 
     printf("\nPASSED / TOTAL: %d / %d\n", tests_passed, tests_total);
 
