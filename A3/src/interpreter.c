@@ -1,10 +1,17 @@
 #include <stdint.h>
 
 #define RISCV_RUNTIME 1
+#define ENABLE_JIT 0
 #define RUN_TESTS 0
-#define ENABLE_JIT 1
-#define RUN_JIT_TESTS 1
+#define RUN_JIT_TESTS 0
 #define CODE_BUFFER_SIZE 1024
+
+#define PROGRAM_FIBONACCI 0
+#define PROGRAM_SUM 1
+#define PROGRAM_ARRAY_SUM 2
+
+#define TEST_PROGRAM PROGRAM_ARRAY_SUM
+#define INPUT_SIZE 0
 
 // RISC-V register identifiers
 #define RV_T0 5
@@ -35,50 +42,34 @@ void PrintString(const char* str);
 void Exit();
 
 void init_mem(uint16_t* Mem) { // just an example. Will print fib(20). You can put a different MiniRISC program here.
-    Mem[0] = 0xF200;
-    Mem[1] = 0x0014;
-    Mem[2] = 0xF10A;
-    Mem[3] = 0x000D;
-    Mem[4] = 0xF700;
-    Mem[5] = 0x000B;
-    Mem[6] = 0xA000;
-    Mem[7] = 0xF700;
-    Mem[8] = 0x000C;
-    Mem[9] = 0xA000;
-    Mem[10] = 0xF700;
-    Mem[11] = 0x000A;
-    Mem[12] = 0xA000;
-    Mem[13] = 0xF300;
-    Mem[14] = 0x0002;
-    Mem[15] = 0xE223;
-    Mem[16] = 0x002A;
-    Mem[17] = 0xFFF1;
-    Mem[18] = 0x0003;
-    Mem[19] = 0xF1F9;
-    Mem[20] = 0x0000;
-    Mem[21] = 0xF2F9;
-    Mem[22] = 0x0001;
-    Mem[23] = 0xF221;
-    Mem[24] = 0x0001;
-    Mem[25] = 0xF10A;
-    Mem[26] = 0x000D;
-    Mem[27] = 0xF2F9;
-    Mem[28] = 0x0002;
-    Mem[29] = 0xF2F8;
-    Mem[30] = 0x0001;
-    Mem[31] = 0xF221;
-    Mem[32] = 0x0002;
-    Mem[33] = 0xF10A;
-    Mem[34] = 0x000D;
-    Mem[35] = 0xF3F8;
-    Mem[36] = 0x0002;
-    Mem[37] = 0x0223;
-    Mem[38] = 0xF1F8;
-    Mem[39] = 0x0000;
-    Mem[40] = 0xFFF0;
-    Mem[41] = 0x0003;
-    Mem[42] = 0xF01A;
-    Mem[43] = 0x0000;
+#if TEST_PROGRAM == PROGRAM_FIBONACCI
+  Mem[0] = 0xF200; Mem[1] = INPUT_SIZE; Mem[2] = 0xF10A; Mem[3] = 0x000D; Mem[4] = 0xF700;
+  Mem[5] = 0x000B; Mem[6] = 0xA000; Mem[7] = 0xF700; Mem[8] = 0x000C; Mem[9] = 0xA000;
+  Mem[10] = 0xF700; Mem[11] = 0x000A; Mem[12] = 0xA000; Mem[13] = 0xF300; Mem[14] = 0x0002;
+  Mem[15] = 0xE223; Mem[16] = 0x002A; Mem[17] = 0xFFF1; Mem[18] = 0x0003; Mem[19] = 0xF1F9;
+  Mem[20] = 0x0000; Mem[21] = 0xF2F9; Mem[22] = 0x0001; Mem[23] = 0xF221; Mem[24] = 0x0001;
+  Mem[25] = 0xF10A; Mem[26] = 0x000D; Mem[27] = 0xF2F9; Mem[28] = 0x0002; Mem[29] = 0xF2F8;
+  Mem[30] = 0x0001; Mem[31] = 0xF221; Mem[32] = 0x0002; Mem[33] = 0xF10A; Mem[34] = 0x000D;
+  Mem[35] = 0xF3F8; Mem[36] = 0x0002; Mem[37] = 0x0223; Mem[38] = 0xF1F8; Mem[39] = 0x0000;
+  Mem[40] = 0xFFF0; Mem[41] = 0x0003; Mem[42] = 0xF01A; Mem[43] = 0x0000;
+#elif TEST_PROGRAM == PROGRAM_SUM
+  Mem[0] = 0xF100; Mem[1] = INPUT_SIZE; Mem[2] = 0xF200; Mem[3] = 0x0000; Mem[4] = 0xF300;
+  Mem[5] = 0x0000; Mem[6] = 0xE531; Mem[7] = 0x000D; Mem[8] = 0xF330; Mem[9] = 0x0001;
+  Mem[10] = 0x0223; Mem[11] = 0xF00A; Mem[12] = 0x0006; Mem[13] = 0xF700; Mem[14] = 0x000B;
+  Mem[15] = 0xA000; Mem[16] = 0xF700; Mem[17] = 0x000C; Mem[18] = 0xA000; Mem[19] = 0xF700;
+  Mem[20] = 0x000A; Mem[21] = 0xA000;
+#elif TEST_PROGRAM == PROGRAM_ARRAY_SUM
+  Mem[0] = 0xF100; Mem[1] = INPUT_SIZE; Mem[2] = 0xF200; Mem[3] = 0x0000; Mem[4] = 0xF300;
+  Mem[5] = 0x0000; Mem[6] = 0xF400; Mem[7] = 0x0400; Mem[8] = 0xE531; Mem[9] = 0x0011;
+  Mem[10] = 0xF530; Mem[11] = 0x0001; Mem[12] = 0x9543; Mem[13] = 0xF330; Mem[14] = 0x0001;
+  Mem[15] = 0xF00A; Mem[16] = 0x0008; Mem[17] = 0xF300; Mem[18] = 0x0000; Mem[19] = 0xE531;
+  Mem[20] = 0x001B; Mem[21] = 0x8543; Mem[22] = 0x0225; Mem[23] = 0xF330; Mem[24] = 0x0001;
+  Mem[25] = 0xF00A; Mem[26] = 0x0013; Mem[27] = 0xF700; Mem[28] = 0x000B; Mem[29] = 0xA000;
+  Mem[30] = 0xF700; Mem[31] = 0x000C; Mem[32] = 0xA000; Mem[33] = 0xF700; Mem[34] = 0x000A;
+  Mem[35] = 0xA000;
+#else
+  #error "Ivalid test program"
+#endif
 }
 
 void init_regs(uint16_t* Regs) {
